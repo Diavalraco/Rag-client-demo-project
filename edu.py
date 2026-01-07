@@ -61,7 +61,6 @@ SUPPORTED_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".tiff", ".bmp"}
 
 
 def extract_text_from_pdf(pdf_path: str) -> list[str]:
-    """Read a PDF. If text is sparse, fall back to OCR for the page."""
     doc = fitz.open(pdf_path)
     pages_text: list[str] = []
 
@@ -69,8 +68,7 @@ def extract_text_from_pdf(pdf_path: str) -> list[str]:
         text = page.get_text().strip()
        
         if len(text) < 30:
-           
-            pix = page.get_pixmap(dpi=200)  
+            pix = page.get_pixmap(dpi=200)
             img_path = f"temp_{page.number}.png"
             pix.save(img_path)
             try:
@@ -78,7 +76,7 @@ def extract_text_from_pdf(pdf_path: str) -> list[str]:
                 if result and result[0]:
                     text = " ".join([line[1][0] for line in result[0]])
             except:
-                pass  
+                pass
             finally:
                 try:
                     os.remove(img_path)
@@ -90,7 +88,6 @@ def extract_text_from_pdf(pdf_path: str) -> list[str]:
 
 
 def chunk_text(text: str, max_tokens: int = 500) -> list[str]:
-    """Split text into rough token-sized chunks. Increased size for fewer chunks = faster."""
     words = text.split()
     chunks: list[str] = []
     current: list[str] = []
@@ -121,7 +118,6 @@ Content:
 
 
 def classify_topics_batch(chunks: List[str], batch_size: int = 5) -> List[str]:
-    """Classify multiple chunks in a single LLM call for speed."""
     topics = []
     for i in range(0, len(chunks), batch_size):
         batch = chunks[i:i + batch_size]
@@ -143,7 +139,6 @@ Content:
                 batch_topics.append(batch_topics[-1] if batch_topics else "General")
             topics.extend(batch_topics[:len(batch)])
         except:
-           
             for chunk in batch:
                 topics.append(classify_topic(chunk))
     
@@ -151,7 +146,6 @@ Content:
 
 
 def build_index(chunks_with_meta: list[dict], index_path: Path, meta_path: Path) -> None:
-    """Persist FAISS index and associated metadata."""
     texts = [c["text"] for c in chunks_with_meta]
     embeddings = embedder.encode(texts, show_progress_bar=False)
 
@@ -166,21 +160,17 @@ def build_index(chunks_with_meta: list[dict], index_path: Path, meta_path: Path)
 
 
 def ingest_pdf(pdf_path: Path, doc_id: Optional[str] = None) -> tuple[str, list[dict]]:
-    """Chunk, classify, and index a PDF. Returns (doc_id, meta)."""
     doc_id = doc_id or uuid4().hex
     pages = extract_text_from_pdf(str(pdf_path))
 
- 
     all_chunks: list[tuple[str, int]] = [] 
     for page_no, page_text in enumerate(pages):
         for chunk in chunk_text(page_text):
             all_chunks.append((chunk, page_no))
     
-   
     chunk_texts = [c[0] for c in all_chunks]
     topics = classify_topics_batch(chunk_texts, batch_size=5)
     
- 
     chunks_with_meta: list[dict] = []
     for (chunk, page_no), topic in zip(all_chunks, topics):
         chunks_with_meta.append(
@@ -209,7 +199,6 @@ def _load_index(doc_id: str) -> faiss.Index:
 
 
 def ask(question: str, doc_id: str, topic: Optional[str] = None, top_k: int = 5) -> dict:
-    """Answer a question using the indexed content. Supports optional topic filtering."""
     meta = _load_meta(doc_id)
     top_k = max(1, min(top_k, len(meta)))
 
@@ -271,32 +260,27 @@ class SyllabusOutput(BaseModel):
 
 class SyllabusRequest(BaseModel):
     doc_id: str
-    max_lessons: int = 6
+    max_lessons: int = 10
 
 
 _syllabus_cache: dict[str, SyllabusOutput] = {}
 
 
 def _get_corpus_sample(meta: list[dict], max_chars: int = 50000) -> str:
-    """Get a representative sample of corpus text, limiting size for speed."""
     texts = [item["text"].strip() for item in meta if item["text"].strip()]
     
-   
     total_chars = sum(len(t) for t in texts)
     if total_chars <= max_chars:
         return "\n\n".join(texts)
     
-   
     n = len(texts)
     if n <= 20:
         return "\n\n".join(texts)
     
-   
     first = int(n * 0.3)
     last = int(n * 0.7)
     sampled = texts[:first] + texts[first:last] + texts[last:]
     
-   
     result = []
     current_len = 0
     for text in sampled:
@@ -309,21 +293,14 @@ def _get_corpus_sample(meta: list[dict], max_chars: int = 50000) -> str:
 
 
 def generate_syllabus_from_full_corpus(doc_id: str, max_lessons: int = 6):
-    """
-    Generate syllabus + lesson content using OCR-extracted data.
-    Uses Structured Outputs (responses.parse).
-    Optimized: samples corpus intelligently and caches results.
-    """
-   
     cache_key = f"{doc_id}_{max_lessons}"
     if cache_key in _syllabus_cache:
         return _syllabus_cache[cache_key]
-    
+
     meta = _load_meta(doc_id)
     if not meta:
         raise RuntimeError("Corpus is empty. Cannot generate syllabus.")
 
-   
     corpus_text = _get_corpus_sample(meta, max_chars=50000)
 
     system_prompt = """
@@ -369,7 +346,6 @@ Create a syllabus with at most {max_lessons} lessons.
     if response.output_parsed is None:
         raise RuntimeError("Model refused to generate syllabus.")
 
-    # Cache result
     _syllabus_cache[cache_key] = response.output_parsed
     return response.output_parsed
 
@@ -396,11 +372,14 @@ class AskResponse(BaseModel):
 class UserAnswerRequest(BaseModel):
     doc_id: str
     topic: str
+    question: str
     user_answer: str
 
 
 class UserAnswerResponse(BaseModel):
+    question: str
     user_answer: str
+    correct_answer: str
     topic_content: str
     feedback: str
     topic: str
@@ -418,7 +397,6 @@ app.add_middleware(
 
 @app.on_event("startup")
 async def startup_event():
-    """Server startup - models already initialized above."""
     print("Server ready! All models loaded.")
 
 
@@ -438,14 +416,13 @@ async def upload_pdf(file: UploadFile = File(...)):
     try:
         content = await file.read()
         pdf_path.write_bytes(content)
-    except Exception as exc:  
+    except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Failed to save upload: {exc}") from exc
 
     try:
-       
         loop = asyncio.get_event_loop()
         _, chunks_with_meta = await loop.run_in_executor(executor, ingest_pdf, pdf_path, doc_id)
-    except Exception as exc:  
+    except Exception as exc:
         pdf_path.unlink(missing_ok=True)
         raise HTTPException(status_code=500, detail=f"Ingestion failed: {exc}") from exc
 
@@ -462,7 +439,6 @@ def list_topics(doc_id: str):
 @app.post("/syllabus", response_model=SyllabusOutput, summary="Generate syllabus from a document corpus")
 async def syllabus(payload: SyllabusRequest):
     try:
-       
         loop = asyncio.get_event_loop()
         return await loop.run_in_executor(
             executor, generate_syllabus_from_full_corpus, payload.doc_id, payload.max_lessons
@@ -490,61 +466,223 @@ def ask_by_topic(payload: AskRequest):
         raise HTTPException(status_code=400, detail="Provide a topic to use this endpoint.")
     try:
         result = ask(payload.question, payload.doc_id, topic=payload.topic, top_k=payload.top_k)
+    except ValueError as exc:
+        try:
+            meta = _load_meta(payload.doc_id)
+            
+            syllabus_key = f"{payload.doc_id}_10"
+            syllabus = None
+            for key in _syllabus_cache.keys():
+                if key.startswith(f"{payload.doc_id}_"):
+                    syllabus = _syllabus_cache[key]
+                    break
+            
+            if not syllabus:
+                try:
+                    syllabus = generate_syllabus_from_full_corpus(payload.doc_id, max_lessons=10)
+                    _syllabus_cache[f"{payload.doc_id}_10"] = syllabus
+                except:
+                    pass
+            
+            if syllabus:
+                syllabus_topic = None
+                for lesson in syllabus.syllabus:
+                    for topic in lesson.topics:
+                        if topic.topic_title.lower() == payload.topic.lower():
+                            syllabus_topic = topic
+                            break
+                    if syllabus_topic:
+                        break
+                
+                if syllabus_topic:
+                    topic_query = f"{syllabus_topic.topic_title} {syllabus_topic.explanation}"
+                    q_emb = embedder.encode([topic_query])
+                    index = _load_index(payload.doc_id)
+                    _, ids = index.search(q_emb, min(payload.top_k * 2, index.ntotal))
+                    
+                    context = "\n\n".join(meta[i]["text"] for i in ids[0][:payload.top_k])
+                    
+                    prompt = f"""
+Answer the user strictly using ONLY the context below.
+
+Context:
+{context}
+
+Question:
+{payload.question}
+"""
+                    res = client.responses.create(model="gpt-4.1", input=prompt)
+                    result = {
+                        "answer": res.output_text.strip(),
+                        "context": context,
+                        "topic": payload.topic
+                    }
+                    return AskResponse(**result)
+            
+            raise HTTPException(
+                status_code=404,
+                detail=f"Topic '{payload.topic}' not found. Use topics from /topics/{payload.doc_id} or syllabus topic titles."
+            ) from exc
+        except FileNotFoundError as file_exc:
+            raise HTTPException(status_code=404, detail=str(file_exc)) from file_exc
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return AskResponse(**result)
 
 
-@app.post("/submit-answer", response_model=UserAnswerResponse, summary="Submit user answer for a topic and get feedback")
+@app.post("/submit-answer", response_model=UserAnswerResponse, summary="Submit user answer for a topic question and get feedback")
 async def submit_user_answer(payload: UserAnswerRequest):
-    """
-    User submits their answer/understanding about a specific topic.
-    API evaluates the answer against topic content and provides feedback.
-    """
     try:
-       
         meta = _load_meta(payload.doc_id)
-        topic_chunks = [m for m in meta if m["topic"].lower() == payload.topic.lower()]
+        correct_result = None
+        correct_answer = ""
+        topic_chunks = None
         
-        if not topic_chunks:
-            raise ValueError(f"No content found for topic '{payload.topic}'.")
+        try:
+            correct_result = ask(payload.question, payload.doc_id, topic=payload.topic, top_k=5)
+            correct_answer = correct_result["answer"]
+            topic_chunks = [m for m in meta if m["topic"].lower() == payload.topic.lower()]
+        except ValueError as ve:
+            syllabus_key = f"{payload.doc_id}_10"
+            syllabus = None
+            for key in _syllabus_cache.keys():
+                if key.startswith(f"{payload.doc_id}_"):
+                    syllabus = _syllabus_cache[key]
+                    break
+            
+            if not syllabus:
+                try:
+                    loop = asyncio.get_event_loop()
+                    syllabus = await loop.run_in_executor(
+                        executor,
+                        generate_syllabus_from_full_corpus,
+                        payload.doc_id,
+                        10
+                    )
+                    _syllabus_cache[f"{payload.doc_id}_10"] = syllabus
+                except Exception as e:
+                    print(f"Failed to generate syllabus: {e}")
+                    pass
+            else:
+                topic_found_in_cache = False
+                topic_lower = payload.topic.lower().strip()
+                for lesson in syllabus.syllabus:
+                    for topic_obj in lesson.topics:
+                        if topic_obj.topic_title.lower().strip() == topic_lower:
+                            topic_found_in_cache = True
+                            break
+                    if topic_found_in_cache:
+                        break
+                
+                if not topic_found_in_cache:
+                    try:
+                        print(f"Topic '{payload.topic}' not in cached syllabus, regenerating...")
+                        loop = asyncio.get_event_loop()
+                        syllabus = await loop.run_in_executor(
+                            executor,
+                            generate_syllabus_from_full_corpus,
+                            payload.doc_id,
+                            10
+                        )
+                        _syllabus_cache[f"{payload.doc_id}_10"] = syllabus
+                    except Exception as e:
+                        print(f"Failed to regenerate syllabus: {e}")
+                        pass
+            
+            if syllabus:
+                syllabus_topic = None
+                topic_lower = payload.topic.lower().strip()
+                
+                for lesson in syllabus.syllabus:
+                    for topic_obj in lesson.topics:
+                        if topic_obj.topic_title.lower().strip() == topic_lower:
+                            syllabus_topic = topic_obj
+                            break
+                    if syllabus_topic:
+                        break
+                
+                if not syllabus_topic:
+                    for lesson in syllabus.syllabus:
+                        for topic_obj in lesson.topics:
+                            topic_title_lower = topic_obj.topic_title.lower().strip()
+                            if topic_lower in topic_title_lower or topic_title_lower in topic_lower:
+                                syllabus_topic = topic_obj
+                                break
+                        if syllabus_topic:
+                            break
+                
+                if syllabus_topic:
+                    topic_query = f"{syllabus_topic.topic_title} {syllabus_topic.explanation}"
+                    q_emb = embedder.encode([topic_query])
+                    index = _load_index(payload.doc_id)
+                    _, ids = index.search(q_emb, min(10, index.ntotal))
+                    
+                    topic_chunks = [meta[i] for i in ids[0][:5]]
+                    
+                    q_emb_question = embedder.encode([payload.question])
+                    _, ids_question = index.search(q_emb_question, min(5, index.ntotal))
+                    context = "\n\n".join(meta[i]["text"] for i in ids_question[0])
+                    
+                    def get_answer():
+                        prompt = f"""
+Answer the user strictly using ONLY the context below.
+
+Context:
+{context}
+
+Question:
+{payload.question}
+"""
+                        res = client.responses.create(model="gpt-4.1", input=prompt)
+                        return res.output_text.strip()
+                    
+                    loop = asyncio.get_event_loop()
+                    correct_answer = await loop.run_in_executor(executor, get_answer)
+                else:
+                    raise HTTPException(
+                        status_code=404,
+                        detail=f"Topic '{payload.topic}' not found. Available topics from syllabus: {', '.join([t.topic_title for lesson in syllabus.syllabus for t in lesson.topics])}"
+                    )
+            else:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Topic '{payload.topic}' not found in metadata. Could not generate syllabus to check syllabus topics."
+                )
         
-      
-        topic_content = "\n\n".join([chunk["text"] for chunk in topic_chunks])
+        topic_content = "\n\n".join([chunk["text"] for chunk in topic_chunks]) if topic_chunks else (correct_result.get("context", "") if correct_result else "")
         
-    
         def get_feedback():
             feedback_prompt = f"""
-You are an educational tutor providing feedback on a student's understanding of a topic.
+You are an educational tutor providing feedback on a student's answer to a question.
 
+Question: {payload.question}
 Topic: {payload.topic}
 
-Student's Answer/Understanding:
+Student's Answer:
 {payload.user_answer}
 
-Relevant Content from the Material:
-{topic_content}
+Correct Answer (from the material):
+{correct_answer}
 
-Evaluate the student's answer and provide constructive feedback:
-1. What the student understood correctly
-2. What they missed or misunderstood
-3. Key concepts they should focus on
-4. Encouragement and suggestions for improvement
+Provide constructive feedback:
+1. What the student got right
+2. What they missed or got wrong
+3. Key points they should remember
+4. Encouragement to improve
 
-Keep feedback concise, educational, and supportive.
+Keep feedback concise and educational.
 """
             feedback_response = client.responses.create(model="gpt-4.1-mini", input=feedback_prompt)
             return feedback_response.output_text.strip()
         
-       
         loop = asyncio.get_event_loop()
         feedback = await loop.run_in_executor(executor, get_feedback)
         
         return UserAnswerResponse(
+            question=payload.question,
             user_answer=payload.user_answer,
-            topic_content=topic_content[:1000] + "..." if len(topic_content) > 1000 else topic_content,  # Limit content length
+            correct_answer=correct_answer,
+            topic_content=topic_content[:1000] + "..." if len(topic_content) > 1000 else topic_content,
             feedback=feedback,
             topic=payload.topic
         )
